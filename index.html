@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snack factory</title>
+<style>
+  :root { --bg:#f2f4f6; --card:#fff; --ink:#1b2430; --muted:#5d6b7a; --line:#d9dfe5; --brand:#0f5c5c; --warn:#a15c00; --bad:#b42318; --good:#1e7b4a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui,"Segoe UI",Roboto,sans-serif; }
+  header { background:var(--brand); color:#fff; padding:12px 18px; display:flex; gap:18px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; } header .who { margin-left:auto; font-size:14px; }
+  nav { display:flex; gap:4px; flex-wrap:wrap; }
+  nav button { background:none; border:0; color:#cfe4e4; padding:5px 8px; border-bottom:2px solid transparent; cursor:pointer; font:inherit; }
+  nav button[aria-selected=true] { color:#fff; border-color:#fff; }
+  header .out { background:none; border:1px solid #9cc5c5; color:#fff; border-radius:4px; padding:3px 9px; cursor:pointer; font:inherit; }
+  main { padding:18px; max-width:1150px; margin:0 auto; }
+  h2 { font-size:17px; margin:22px 0 8px; } h2:first-child { margin-top:0; }
+  #msg { min-height:22px; margin-bottom:8px; } #msg.bad { color:var(--bad); } #msg.ok { color:var(--good); }
+  .wrap { overflow-x:auto; background:var(--card); border:1px solid var(--line); border-radius:6px; margin-bottom:10px; }
+  table { border-collapse:collapse; width:100%; } th,td { text-align:left; padding:8px 11px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; font-size:13px; white-space:nowrap; }
+  small, .muted { color:var(--muted); } .bad { color:var(--bad); } .good { color:var(--good); } .flag { color:var(--bad); font-weight:600; }
+  button, select, input { font:inherit; }
+  td button, .btn, form button { background:#fff; border:1px solid var(--brand); color:var(--brand); border-radius:4px; padding:5px 10px; margin:0 6px 4px 0; cursor:pointer; }
+  td button:hover, .btn:hover, form button:hover { background:var(--brand); color:#fff; }
+  form button.primary { background:var(--brand); color:#fff; }
+  :focus-visible { outline:3px solid #7fb8b8; outline-offset:1px; }
+  select, input { border:1px solid var(--line); border-radius:4px; padding:7px 9px; background:#fff; max-width:100%; }
+  form { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:12px; margin-bottom:10px; }
+  label { display:flex; flex-direction:column; gap:3px; font-size:13px; color:var(--muted); }
+  .chip { padding:2px 8px; border-radius:10px; font-size:13px; background:#e8ecf0; }
+  .chip.submitted { background:#fdf0d5; color:var(--warn); } .chip.approved,.chip.dispatched { background:#dcefe4; color:var(--good); }
+  .chip.invoiced { background:#d9ecec; color:var(--brand); } .chip.rejected,.chip.cancelled { background:#f9dedb; color:var(--bad); }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; margin-bottom:12px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:12px; } .stat b { display:block; font-size:22px; font-variant-numeric:tabular-nums; }
+  #login { max-width:380px; margin:12vh auto; padding:0 18px; } #login form { flex-direction:column; align-items:stretch; } #login h1 { font-size:20px; }
+  [hidden] { display:none !important; }
+  @media print { header, #msg, .noprint { display:none !important; } }
+</style>
+</head>
+<body>
+<div id="login" hidden>
+  <h1>Snack factory system</h1>
+  <form id="loginForm">
+    <label>Sign in as
+      <select name="role" id="role">
+        <option value="admin">Factory admin</option><option value="accountant">Accountant / auditor</option><option value="owner">Owner</option>
+      </select></label>
+    <label>Password <input type="password" name="password" required autocomplete="current-password"></label>
+    <button class="primary">Sign in</button>
+    <small>Demo password: demo123. Salesmen and the production supervisor use the mobile app.</small>
+  </form>
+  <div id="loginMsg" class="bad"></div>
+</div>
+
+<div id="shell" hidden>
+  <header><h1>Snack factory</h1><nav id="nav"></nav><span class="who"><span id="who"></span> <button class="out" id="logout">Sign out</button></span></header>
+  <main><div id="msg" role="status"></div><div id="view"></div></main>
+</div>
+
+<script>
+const $ = s => document.querySelector(s), J = a => a.join('');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const inr = p => (p / 100).toLocaleString('en-IN', { style: 'currency', currency: 'INR' });
+const qty = m => +(m / 1000).toFixed(3);
+const pctText = p => p == null ? '' : (p > 0 ? '+' : '') + p + '%';
+const ROLE = { admin:'Factory admin', accountant:'Accountant / auditor', owner:'Owner' };
+const TABS = { admin:['Orders','Production','Purchases','Stock','Masters','Reports'], accountant:['Reports','Stock'], owner:['Dashboard','Reports','Stock'] };
+let S = JSON.parse(sessionStorage.getItem('s') || 'null'), tab = null;
+
+async function api(path, method = 'GET', body) {
+  const r = await fetch('/api' + path, { method, headers: { 'Content-Type':'application/json', Authorization:'Bearer ' + (S && S.token) }, body: body ? JSON.stringify(body) : undefined });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(d.error || 'Request failed'), { status: r.status });
+  return d;
+}
+const say = (t, bad) => { const m = $('#msg'); m.textContent = t || ''; m.className = bad ? 'bad' : 'ok'; };
+async function attempt(fn, ok) { try { const r = await fn(); if (ok) say(ok); return r; } catch (e) { if (e.status === 401 && S) return logout(); say(e.message, true); } }
+const tbl = (cols, rows) => `<div class="wrap"><table><thead><tr>${J(cols.map(c => `<th>${c}</th>`))}</tr></thead><tbody>${J(rows.map(r => `<tr>${J(r.map(c => `<td>${c}</td>`))}</tr>`)) || `<tr><td colspan="${cols.length}" class="muted">Nothing here yet.</td></tr>`}</tbody></table></div>`;
+const opt = (list, f = x => x.name) => J(list.map(x => `<option value="${x.id}">${esc(f(x))}</option>`));
+const num = (v, d = 0) => Number(v) || d;
+
+// ---------- login
+$('#loginForm').onsubmit = async e => {
+  e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+  const role = f.role, username = role;
+  try { S = await (await fetch('/api/login', { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ username, role, password: f.password }) })).json().then(d => { if (!d.token) throw new Error(d.error); return d; }); sessionStorage.setItem('s', JSON.stringify(S)); start(); }
+  catch (err) { $('#loginMsg').textContent = err.message; }
+};
+function logout() { sessionStorage.removeItem('s'); S = null; start(); }
+$('#logout').onclick = logout;
+function start() {
+  $('#login').hidden = !!S; $('#shell').hidden = !S; if (!S) return;
+  $('#who').textContent = `${S.user.name} (${ROLE[S.user.role]})`;
+  $('#nav').innerHTML = J(TABS[S.user.role].map(t => `<button data-tab="${t}">${t}</button>`));
+  go(TABS[S.user.role][0]);
+}
+$('#nav').onclick = e => { if (e.target.dataset.tab) go(e.target.dataset.tab); };
+async function go(t) { tab = t; say(''); document.querySelectorAll('#nav button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === t)); $('#view').innerHTML = '<p class="muted">Loading…</p>'; const h = await attempt(() => V[t]()); if (h !== undefined && tab === t) $('#view').innerHTML = h; }
+
+// ---------- views
+const orderTable = (orders, admin) => tbl(['Order', 'Customer', 'Items', 'Total', 'Status', admin ? 'Actions' : 'Invoice'], orders.map(o => {
+  const inv = o.invoice, b = (a, t) => `<button data-act="${a}" data-id="${o.id}" data-inv="${inv ? inv.id : ''}">${t}</button>`;
+  const stock = o.status === 'submitted' ? o.lines.map(l => `${esc(l.name)} × ${qty(l.qty)} <small class="${l.short ? 'bad' : 'good'}">${l.short ? `short by ${qty(l.short)} (available ${qty(Math.max(0, l.available))})` : `in stock (${qty(l.available)})`}</small>`) : o.lines.map(l => `${esc(l.name)} × ${qty(l.qty)}`);
+  let acts = '';
+  if (admin) {
+    if (o.status === 'submitted') acts = b('edit', 'Edit qty') + b('approve', 'Approve') + b('reject', 'Reject');
+    if (o.status === 'approved') acts = b('invoice', 'Create GST invoice');
+    if (inv && inv.status === 'posted') acts = b('view', 'View / PDF') + (inv.dispatched ? '' : b('dispatch', 'Record dispatch')) + (inv.paid < inv.total ? b('pay', 'Record payment') : '') + b('cancel', 'Cancel invoice');
+  }
+  const invText = inv ? `${esc(inv.no)}<br><small>due ${inr(inv.total - inv.paid)}</small>` : '<span class="muted">not invoiced</span>';
+  return [`#${o.id}<br><small>${esc(o.created.slice(0, 10))} ${esc(o.salesman || '')}</small>`, `${esc(o.customer.name)}<br><small>${esc(o.customer.state)}</small>`, J(stock.map(s => `<div>${s}</div>`)), inr(o.total), `<span class="chip ${o.status}">${o.status}</span>`, admin ? acts : invText];
+}));
+
+const V = {
+  async Orders() { return `<h2>Orders</h2>${orderTable(await api('/orders'), true)}`; },
+  async Production() {
+    const [m, runs] = await Promise.all([api('/masters'), api('/runs')]), fg = m.items.filter(i => i.kind === 'fg')[0];
+    const raw = m.bom.filter(b => b.product_id === fg.id && m.items.find(i => i.id === b.item_id).kind === 'raw'), pack = m.bom.filter(b => b.product_id === fg.id && m.items.find(i => i.id === b.item_id).kind === 'pack');
+    const start = `<h2>Start a production run</h2><form data-form="start"><label>Product<select name="p">${opt(m.items.filter(i => i.kind === 'fg'))}</select></label><label>Batches<input name="batches" type="number" value="1" min="0.1" step="0.1" style="width:80px"></label>${J(raw.map(b => `<label>${esc(b.name)} issued (${b.unit}) <small>standard ${qty(b.qty)}</small><input name="i${b.item_id}" type="number" step="0.001" value="${qty(b.qty)}" style="width:130px"></label>`))}<button class="primary">Issue materials and start run</button></form>`;
+    const cards = runs.map(r => `<h2>Run #${r.id}: ${esc(r.product)} <span class="chip ${r.status === 'done' ? 'approved' : 'submitted'}">${r.status}</span> <small>${r.date}</small></h2>
+      ${tbl(['Item', 'Unit', 'Planned', 'Actual', 'Variance'], r.lines.map(l => [esc(l.name), l.unit, qty(l.planned), l.actual == null ? '<span class="muted">pending</span>' : qty(l.actual), l.pct == null ? '' : `<span class="${l.flag ? 'flag' : ''}">${pctText(l.pct)}${l.flag ? ' flagged' : ''}</span>`]))}
+      ${r.status === 'open' ? `<form data-form="complete" data-id="${r.id}"><label>Good packets<input name="good" type="number" min="0" step="1" required></label><label>Damaged pouches<input name="damaged" type="number" min="0" step="1" value="0"></label><label>Cartons used<input name="cartons" type="number" min="0" step="1" required></label><button class="primary">Record output</button><small>Pouches used = good packets + damaged pouches</small></form>` :
+      `<p>Wastage: ${qty(r.damaged)} damaged pouches.</p>`}
+      <form data-form="costs" data-id="${r.id}"><label>Labour (₹)<input name="labour" type="number" min="0" step="0.01" value="${r.labour / 100}"></label><label>Gas / power (₹)<input name="power" type="number" min="0" step="0.01" value="${r.power / 100}"></label><label>Other (₹)<input name="other" type="number" min="0" step="0.01" value="${r.other / 100}"></label><button>Save costs</button>
+      ${r.cpp != null ? `<b>Cost per packet ${inr(r.cpp)}</b> <small>materials ${inr(r.materials)} + overheads ${inr(r.total - r.materials)} over ${qty(r.good)} good packets · margin ${inr(r.price - r.cpp)} on ${inr(r.price)}</small>` : ''}</form>`);
+    return start + J(cards);
+  },
+  async Purchases() {
+    const m = await api('/masters'), rows = (await api('/purchases')).rows;
+    return `<h2>Record a purchase</h2><form data-form="purchase"><label>Supplier<input name="supplier" placeholder="Supplier name"></label><label>Item<select name="item">${opt(m.items.filter(i => i.kind !== 'fg'), i => `${i.name} (${i.unit})`)}</select></label><label>Quantity<input name="qty" type="number" step="0.001" min="0.001" required></label><label>Rate per unit (₹)<input name="rate" type="number" step="0.01" min="0.01" required></label><button class="primary">Save purchase</button></form><h2>Purchases</h2>${tbl(['Purchase', 'Date', 'Supplier', 'Item', 'Qty', 'Unit', 'Rate', 'Amount'], rows.map(r => r.map(esc)))}`;
+  },
+  async Stock() { const s = await api('/stock'); return `<h2>Stock now</h2>${tbl(['Item', 'Kind', 'Balance', 'Unit', 'Value'], s.map(i => [esc(i.name), i.kind, qty(i.qty), i.unit, inr(i.value)]))}<p class="muted">Balances are the sum of the stock ledger. Open Reports then Stock ledger to see every movement and its source document.</p>`; },
+  async Masters() {
+    const m = await api('/masters');
+    return `<h2>Products and materials</h2>${tbl(['Name', 'Kind', 'Unit', 'HSN', 'GST', 'Selling price'], m.items.map(i => [esc(i.name), i.kind, i.unit, esc(i.hsn), i.gst ? i.gst + '%' : '', i.price ? inr(i.price) : '']))}
+    <h2>Recipe (BOM) per batch</h2>${tbl(['Product', 'Item', 'Quantity', 'Unit'], m.bom.map(b => [esc(m.items.find(i => i.id === b.product_id).name), esc(b.name), qty(b.qty), b.unit]))}
+    <h2>Customers</h2>${tbl(['Name', 'Type', 'State', 'GSTIN'], m.customers.map(c => [esc(c.name), c.type, esc(c.state), esc(c.gstin)]))}
+    <form data-form="customer"><label>Name<input name="name" required></label><label>Type<select name="type"><option>retailer</option><option>distributor</option></select></label><label>State<input name="state" required></label><label>GSTIN<input name="gstin"></label><button class="primary">Add customer</button></form>`;
+  },
+  async Dashboard() {
+    const d = await api('/dashboard');
+    return `<h2>Owner summary</h2><div class="stats"><div class="stat">Orders today<b>${d.ordersToday}</b></div><div class="stat">Waiting for approval<b>${d.waiting}</b></div><div class="stat">Outstanding dues<b>${inr(d.dues)}</b></div><div class="stat">Latest cost per packet<b>${d.cost ? inr(d.cost.cpp) : 'n/a'}</b>${d.cost ? `<small>selling price ${inr(d.cost.price)}</small>` : ''}</div></div>
+    <h2>Variance alerts</h2>${tbl(['Run', 'Item', 'Variance'], d.alerts.map(a => [`#${a.run}`, esc(a.item), `<span class="flag">${pctText(a.pct)}</span>`]))}
+    <h2>Stock levels</h2>${tbl(['Item', 'Kind', 'Balance', 'Unit'], d.stock.map(i => [esc(i.name), i.kind, qty(i.qty), i.unit]))}`;
+  },
+  async Reports() {
+    const d = new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10), names = [['sales', 'Sales register'], ['customer-sales', 'Customer-wise sales'], ['product-sales', 'Product-wise sales'], ['gst', 'GST summary'], ['purchases', 'Purchase register'], ['stock', 'Stock summary'], ['ledger', 'Stock ledger'], ['production', 'Production: planned vs actual'], ['costing', 'Cost per packet and margin'], ['collections', 'Payments and collections'], ['outstanding', 'Outstanding with ageing'], ['audit', 'Audit trail']];
+    return `<h2>Reports</h2><form data-form="report" class="noprint"><label>Report<select name="r">${J(names.map(([k, n]) => `<option value="${k}">${n}</option>`))}</select></label><label>From<input type="date" name="from" value="${d.slice(0, 8)}01"></label><label>To<input type="date" name="to" value="${d}"></label><button class="primary">Show report</button><button type="button" data-act="csv">Export CSV (opens in Excel)</button><button type="button" data-act="print">Print / save as PDF</button></form><div id="report"></div>`;
+  }
+};
+
+// ---------- actions
+const reportUrl = (f, csv) => `/reports/${f.r}?from=${f.from}&to=${f.to}${csv ? '&format=csv' : ''}`;
+const formData = form => Object.fromEntries(new FormData(form));
+async function refresh(ok) { say(ok); const h = await attempt(() => V[tab]()); if (h !== undefined) $('#view').innerHTML = h; if (ok) say(ok); }
+
+document.addEventListener('submit', async e => {
+  const form = e.target, kind = form.dataset.form; if (!kind) return; e.preventDefault(); const f = formData(form), id = form.dataset.id;
+  if (kind === 'report') return showReport(f);
+  const calls = {
+    start: () => api('/runs', 'POST', { product_id: Number(f.p), batches: num(f.batches, 1), issues: Object.entries(f).filter(([k]) => /^i\d+$/.test(k)).map(([k, v]) => ({ item_id: Number(k.slice(1)), qty: num(v) })) }),
+    complete: async () => { const m = await api('/masters'), pouch = m.items.find(i => i.name.includes('pouch')), carton = m.items.find(i => i.name.includes('Carton')); return api(`/runs/${id}/complete`, 'POST', { good: num(f.good), damaged: num(f.damaged), pack: [{ item_id: pouch.id, qty: num(f.good) + num(f.damaged) }, { item_id: carton.id, qty: num(f.cartons) }] }); },
+    costs: () => api(`/runs/${id}/costs`, 'POST', { labour: num(f.labour), power: num(f.power), other: num(f.other) }),
+    purchase: () => api('/purchases', 'POST', { supplier: f.supplier, item_id: Number(f.item), qty: num(f.qty), rate: num(f.rate) }),
+    customer: () => api('/customers', 'POST', f)
+  };
+  const done = { start: 'Run started and materials issued', complete: 'Output recorded. Stock updated', costs: 'Costs saved', purchase: 'Purchase recorded', customer: 'Customer added' };
+  if (await attempt(calls[kind])) refresh(done[kind]);
+});
+
+async function showReport(f) {
+  const r = await attempt(() => api(reportUrl(f))); if (!r) return;
+  $('#report').innerHTML = `<h2>${esc(r.title)} <small>${f.from} to ${f.to}</small></h2>${tbl(r.columns.map(esc), r.rows.map(row => row.map(c => String(c).includes('FLAGGED') ? `<span class="flag">${esc(c)}</span>` : esc(c))))}`;
+}
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button[data-act]'); if (!b) return; const a = b.dataset.act, id = b.dataset.id, inv = b.dataset.inv;
+  if (a === 'print') return print();
+  if (a === 'csv') { const f = formData(document.querySelector('[data-form=report]')); const r = await fetch('/api' + reportUrl(f, true), { headers: { Authorization: 'Bearer ' + S.token } }); const u = URL.createObjectURL(await r.blob()); Object.assign(document.createElement('a'), { href: u, download: `${f.r}-${f.from}-to-${f.to}.csv` }).click(); return; }
+  if (a === 'view') return showInvoice(inv);
+  const o = id && (await attempt(() => api('/orders'))).find(x => x.id == id);
+  const acts = {
+    approve: () => api(`/orders/${id}/approve`, 'POST'), reject: () => api(`/orders/${id}/reject`, 'POST'), invoice: () => api(`/orders/${id}/invoice`, 'POST'),
+    dispatch: () => api(`/invoices/${inv}/dispatch`, 'POST'),
+    edit: async () => { const lines = []; for (const l of o.lines) { const qn = prompt(`New quantity for ${l.name} (now ${qty(l.qty)})`, qty(l.qty)); if (qn === null) return; const pn = prompt(`Price per packet in ₹ (now ${l.price / 100})`, l.price / 100); if (pn === null) return; lines.push({ id: l.id, qty: num(qn), price: num(pn) }); } return api(`/orders/${id}`, 'PUT', { lines }); },
+    pay: async () => { const amt = prompt(`Amount received in ₹ (due ${inr(o.invoice.total - o.invoice.paid)})`); if (!amt) return; return api(`/invoices/${inv}/payment`, 'POST', { amount: num(amt), mode: prompt('Mode: cash, upi or bank', 'cash') || 'cash' }); },
+    cancel: async () => { if (!confirm('Cancel this invoice? A credit note will be raised and dispatched stock returned.')) return; return api(`/invoices/${inv}/cancel`, 'POST', { reason: prompt('Reason') || '' }); }
+  };
+  const done = { approve: 'Order approved', reject: 'Order rejected', invoice: 'GST invoice created', dispatch: 'Dispatch recorded. Stock reduced', edit: 'Order updated', pay: 'Payment recorded', cancel: 'Invoice cancelled with a credit note' };
+  const r = await attempt(acts[a]); if (r) refresh(done[a]);
+});
+
+async function showInvoice(id) {
+  const d = await attempt(() => api('/invoices/' + id)); if (!d) return; const i = d.invoice, c = d.customer, s = d.seller, intra = i.igst === 0;
+  const rows = J(d.lines.map(l => `<tr><td>${esc(l.name)}</td><td>${esc(l.hsn)}</td><td class="n">${qty(l.qty)}</td><td class="n">${inr(l.price)}</td><td class="n">${inr(l.taxable)}</td><td class="n">${l.gst}%</td><td class="n">${inr(l.taxable + l.cgst + l.sgst + l.igst)}</td></tr>`));
+  const tot = (n, v) => v ? `<tr><td colspan="6" class="n">${n}</td><td class="n">${inr(v)}</td></tr>` : '';
+  const w = window.open('', '_blank');
+  w.document.write(`<!doctype html><title>${esc(i.no)}</title><style>body{font:14px system-ui,sans-serif;margin:32px;color:#111}table{border-collapse:collapse;width:100%;margin:14px 0}th,td{border:1px solid #bbb;padding:6px 8px;text-align:left}.n{text-align:right}h1{font-size:20px;margin:0 0 6px}@media print{button{display:none}}</style>
+  <button onclick="print()">Print / save as PDF</button><h1>Tax invoice ${i.status === 'cancelled' ? '(CANCELLED)' : ''}</h1>
+  <p><b>${esc(s.name)}</b><br>GSTIN ${esc(s.gstin)} · ${esc(s.state)}</p>
+  <p>Invoice no ${esc(i.no)} · Date ${esc(i.date)}<br>Bill to <b>${esc(c.name)}</b>, ${esc(c.state)} (place of supply)<br>GSTIN ${esc(c.gstin)}</p>
+  <table><tr><th>Item</th><th>HSN</th><th class="n">Qty</th><th class="n">Rate</th><th class="n">Taxable</th><th class="n">GST</th><th class="n">Amount</th></tr>${rows}
+  ${tot('Taxable value', i.taxable)}${tot('CGST', i.cgst)}${tot('SGST', i.sgst)}${tot('IGST', i.igst)}<tr><td colspan="6" class="n"><b>Total</b></td><td class="n"><b>${inr(i.total)}</b></td></tr></table>
+  <p>Received ${inr(d.paid)} · Balance due ${inr(i.total - d.paid)}</p><p>Share: <a href="https://wa.me/?text=${encodeURIComponent('Invoice ' + i.no + ' for ' + inr(i.total))}">WhatsApp</a></p>`);
+  w.document.close();
+}
+
+start();
+</script>
+</body>
+</html>
